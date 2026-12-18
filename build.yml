@@ -1,0 +1,75 @@
+# GitHubの「Actions」でMac用（Apple Silicon と Intel の両方に対応）の VST3 と AU を自動で作る。
+# Apple Developer の登録（有料）をして「Secrets」を入れたときだけ、署名と公証も自動でやる。
+name: build
+on:
+  workflow_dispatch: {}
+  release:
+    types: [published]       # GitHubで「Release」を公開したときに自動で動く
+permissions:
+  contents: write            # Releaseにファイルを載せるため
+jobs:
+  mac:
+    runs-on: macos-latest
+    env:
+      HAVE_CERT: ${{ secrets.MAC_CERT_P12 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 設定
+        run: cmake -S . -B build -G Xcode -DCMAKE_BUILD_TYPE=Release -DAD_BUILD_TESTS=OFF -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
+      - name: ビルド（VST3 と AU）
+        run: cmake --build build --config Release --target AcidDrums_VST3 AcidDrums_AU
+      - name: まとめる（名前は自動で探す）
+        run: |
+          echo "---- できたファイルの一覧 ----"
+          find build/AcidDrums_artefacts -maxdepth 3 \( -name "*.vst3" -o -name "*.component" \) -print
+          mkdir -p out
+          VST3=$(find build/AcidDrums_artefacts -maxdepth 3 -name "*.vst3" | head -1)
+          AU=$(find build/AcidDrums_artefacts -maxdepth 3 -name "*.component" | head -1)
+          echo "VST3: $VST3"; echo "AU: $AU"
+          test -n "$VST3" && test -n "$AU"
+          cp -R "$VST3" out/
+          cp -R "$AU" out/
+      - name: 簡易署名（Apple Developer の登録がないとき）
+        if: env.HAVE_CERT != 'true'
+        run: |
+          for f in out/*.vst3 out/*.component; do codesign --force --deep --sign - "$f"; done
+      - name: 署名と公証（Apple Developer の登録があるときだけ）
+        if: env.HAVE_CERT == 'true'
+        env:
+          CERT_P12: ${{ secrets.MAC_CERT_P12 }}
+          CERT_PASS: ${{ secrets.MAC_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          set -e
+          KC="$RUNNER_TEMP/build.keychain"
+          echo "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p tmp "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p tmp "$KC"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$CERT_PASS" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k tmp "$KC"
+          security list-keychains -d user -s "$KC" login.keychain
+          ID=$(security find-identity -v -p codesigning "$KC" | grep "Developer ID Application" | head -1 | sed -E 's/.*"(.*)".*/\1/')
+          echo "署名に使う名前: $ID"
+          for f in out/*.vst3 out/*.component; do
+            codesign --force --deep --options runtime --timestamp --sign "$ID" "$f"
+            ditto -c -k --keepParent "$f" "$RUNNER_TEMP/notarize.zip"
+            xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+            xcrun stapler staple "$f"
+          done
+      - name: zipにする
+        run: |
+          TAG="${{ github.event.release.tag_name }}"
+          NAME="Freque-AcidDrums-${TAG:-test}-mac.zip"
+          cp LICENSE NOTICE.md out/
+          cd out && zip -qr "../$NAME" . && cd ..
+          echo "ZIPNAME=$NAME" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with: { name: Freque-AcidDrums-mac, path: "${{ env.ZIPNAME }}" }
+      - name: Releaseにファイルを載せる
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ github.event.release.tag_name }}" "$ZIPNAME" --clobber
