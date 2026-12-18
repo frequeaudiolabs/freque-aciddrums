@@ -42,6 +42,18 @@ static double lastLoud (const Out& o, double sr, float thr = 1e-3f)
     return 0;
 }
 
+
+static void makeWav (const juce::File& f, double sr, int ch, double secs, double freq)
+{
+    f.getParentDirectory().createDirectory(); f.deleteFile();
+    juce::WavAudioFormat wav; std::unique_ptr<juce::FileOutputStream> os (f.createOutputStream());
+    std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (os.get(), sr, (unsigned) ch, 16, {}, 0));
+    os.release();
+    const int n = (int) (sr * secs); juce::AudioBuffer<float> b (ch, n);
+    for (int i = 0; i < n; ++i) for (int c = 0; c < ch; ++c) b.setSample (c, i, 0.5f * std::sin (2 * 3.14159265 * freq * i / sr));
+    w->writeFromAudioSampleBuffer (b, 0, n);
+}
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -58,6 +70,15 @@ int main (int argc, char** argv)
     const int notes[11] = { 36,38,45,47,50,37,39,42,46,49,51 };
     const char* nm[11] = { "BD","SD","LT","MT","HT","RS","CP","CH","OH","CC","RC" };
 
+    if (argc > 2 && juce::String (argv[1]) == "--kitdump")   // プラグインで作ったキットを、ブラウザ版でも読めるか確かめる用
+    {
+        juce::File dir (argv[2]); dir.deleteRecursively(); dir.createDirectory();
+        makeWav (dir.getChildFile ("kick.wav"), 44100, 1, .3, 100); makeWav (dir.getChildFile ("snare.wav"), 22050, 2, .2, 300);
+        AcidDrumsProcessor p; p.prepareToPlay (48000, 512);
+        p.loadSampleFile (0, dir.getChildFile ("kick.wav")); p.loadSampleFile (1, dir.getChildFile ("snare.wav"));
+        std::printf ("%s\n", p.saveKit (dir.getChildFile ("plugin-kit.json")).toRawUTF8());
+        return 0;
+    }
     for (double sr : { 44100.0, 48000.0, 96000.0 })
     {
         std::printf ("== sample rate %.0f\n", sr);
@@ -175,6 +196,76 @@ int main (int argc, char** argv)
         const char junk[] = "not a state"; p3.setStateInformation (junk, sizeof junk);
         // 読めないファイル
         CHECK (! p3.loadSampleFile (3, juce::File ("/nonexistent/x.wav")), "bad file rejected");
+    }
+
+
+    std::printf ("== kit files (save / load)\n");
+    {
+        const double sr = 48000;
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("acd_kit_test");
+        dir.deleteRecursively(); dir.createDirectory();
+        makeWav (dir.getChildFile ("kick.wav"), 44100, 1, .3, 100); makeWav (dir.getChildFile ("snare.wav"), 22050, 2, .2, 300);
+        const auto kick = dir.getChildFile ("kick.wav"), snare = dir.getChildFile ("snare.wav");
+        AcidDrumsProcessor a; a.setRateAndBufferSizeDetails (sr, 512); a.prepareToPlay (sr, 512);
+        CHECK (a.saveKit (dir.getChildFile ("none.json")).startsWith ("No loaded"), "empty kit should not be saved");
+        a.loadSampleFile (0, kick); a.loadSampleFile (1, snare);
+        const auto kitFile = dir.getChildFile ("my kit.json");
+        const auto msg = a.saveKit (kitFile);
+        CHECK (msg == "Kit saved: 2 samples", "save message '%s'", msg.toRawUTF8());
+        // 中身が、ブラウザ版と同じ形になっている
+        const auto j = juce::JSON::parse (kitFile);
+        CHECK (j["app"].toString() == "acidmachine-kit" && (int) j["v"] == 1, "kit header");
+        CHECK (j["drums"]["bd"]["file"].toString() == "kick.wav" && (juce::int64) j["drums"]["bd"]["size"] == kick.getSize(), "bd entry");
+        CHECK (j["drums"]["sd"]["file"].toString() == "snare.wav" && (juce::int64) j["drums"]["sd"]["size"] == snare.getSize(), "sd entry");
+        CHECK (! j["drums"].getDynamicObject()->hasProperty ("lt"), "only loaded drums are written");
+        auto ref = run (a, 36, 100, .5); auto ref2 = run (a, 38, 100, .4);
+
+        // 別のプラグインで読む（保存した場所そのまま）
+        AcidDrumsProcessor b; b.setRateAndBufferSizeDetails (sr, 512); b.prepareToPlay (sr, 512);
+        b.loadSampleFile (2, kick);   // キットにないドラムは、元に戻るはず
+        const auto m2 = b.loadKit (kitFile);
+        CHECK (m2 == "Kit loaded: 2 samples", "load message '%s'", m2.toRawUTF8());
+        CHECK (b.padLabel (0) == "kick" && b.padLabel (1) == "snare" && ! b.isCustom (2), "labels after load");
+        auto r1 = run (b, 36, 100, .5), r2 = run (b, 38, 100, .4);
+        float md = 0; for (size_t i = 0; i < ref.l.size(); ++i) md = std::max (md, std::abs (ref.l[i] - r1.l[i]));
+        for (size_t i = 0; i < ref2.l.size(); ++i) md = std::max (md, std::abs (ref2.l[i] - r2.l[i]));
+        CHECK (md < 1e-6f, "kit sounds differ after load (%g)", md);
+
+        // ブラウザ版が作った形(path なし)も、同じフォルダの中から見つけて読める
+        const auto browserKit = dir.getChildFile ("browser-kit.json");
+        browserKit.replaceWithText ("{ \"app\": \"acidmachine-kit\", \"v\": 1, \"drums\": { \"bd\": { \"file\": \"kick.wav\", \"size\": " + juce::String (kick.getSize()) + " } } }");
+        AcidDrumsProcessor c; c.setRateAndBufferSizeDetails (sr, 512); c.prepareToPlay (sr, 512);
+        c.loadSampleFile (1, snare);   // キットにないので、元に戻る
+        CHECK (c.loadKit (browserKit) == "Kit loaded: 1 sample" && c.padLabel (0) == "kick" && ! c.isCustom (1), "browser-style kit");
+
+        // wavを、キットのフォルダの中のサブフォルダに動かしても見つかる
+        auto sub = dir.getChildFile ("sub/deeper"); sub.createDirectory();
+        kick.copyFileTo (sub.getChildFile ("kick.wav")); kick.deleteFile();
+        AcidDrumsProcessor d; d.setRateAndBufferSizeDetails (sr, 512); d.prepareToPlay (sr, 512);
+        CHECK (d.loadKit (kitFile).startsWith ("Kit loaded: 2") && d.isCustom (0), "found in subfolder: %s", d.padLabel (0).toRawUTF8());
+
+        // 見つからない（消えた）・大きさが違う（中身が変わった）ときは、元の音のまま
+        sub.getChildFile ("kick.wav").deleteFile();
+        AcidDrumsProcessor e; e.setRateAndBufferSizeDetails (sr, 512); e.prepareToPlay (sr, 512);
+        const auto m3 = e.loadKit (kitFile);
+        CHECK (m3.contains ("not found") && m3.contains ("BD") && ! e.isCustom (0) && e.isCustom (1), "missing file: %s", m3.toRawUTF8());
+        makeWav (dir.getChildFile ("kick.wav"), 44100, 1, .5, 100);   // 同じ名前だけど、別のもの
+        AcidDrumsProcessor f2; f2.setRateAndBufferSizeDetails (sr, 512); f2.prepareToPlay (sr, 512);
+        CHECK (! f2.loadKit (kitFile).startsWith ("Kit loaded: 2") && ! f2.isCustom (0), "changed file must be ignored");
+
+        // キットではないファイル・壊れたファイルは、何も変えない
+        dir.getChildFile ("junk.json").replaceWithText ("{ \"hello\": 1 }");
+        dir.getChildFile ("broken.json").replaceWithText ("{ not json");
+        CHECK (f2.loadKit (dir.getChildFile ("junk.json")) == "Not a kit file" && f2.isCustom (1), "junk kit");
+        CHECK (f2.loadKit (dir.getChildFile ("broken.json")) == "Not a kit file" && f2.isCustom (1), "broken kit");
+        CHECK (f2.loadKit (dir.getChildFile ("nonexistent.json")) == "Not a kit file", "nonexistent kit");
+        // 日本語の名前
+        const auto jp = dir.getChildFile (juce::String::fromUTF8 ("バスドラ.wav")); makeWav (jp, 48000, 1, .1, 80);
+        AcidDrumsProcessor g; g.setRateAndBufferSizeDetails (sr, 512); g.prepareToPlay (sr, 512);
+        g.loadSampleFile (0, jp); const auto jk = dir.getChildFile (juce::String::fromUTF8 ("キット.json")); g.saveKit (jk);
+        AcidDrumsProcessor h; h.setRateAndBufferSizeDetails (sr, 512); h.prepareToPlay (sr, 512);
+        CHECK (h.loadKit (jk) == "Kit loaded: 1 sample" && h.padLabel (0) == juce::String::fromUTF8 ("バスドラ"), "japanese names");
+        dir.deleteRecursively();
     }
 
     std::printf ("\n%d checks, %d failed\n", total, fails);

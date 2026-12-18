@@ -32,6 +32,9 @@ AcidDrumsEditor::AcidDrumsEditor (AcidDrumsProcessor& p) : juce::AudioProcessorE
                                     (juce::Component*) &s.reset, (juce::Component*) &s.lv, (juce::Component*) &s.pt, (juce::Component*) &s.dc })
             addAndMakeVisible (*c);
     }
+    kitSave.onClick = [this] { saveKitDialog(); };
+    kitLoad.onClick = [this] { loadKitDialog(); };
+    addAndMakeVisible (kitSave); addAndMakeVisible (kitLoad);
     styleKnob (master, " %", 0);
     masterAtt = std::make_unique<Att> (proc.apvts, "master", master);
     addAndMakeVisible (master);
@@ -65,7 +68,37 @@ void AcidDrumsEditor::refreshNames()
     }
 }
 
-void AcidDrumsEditor::timerCallback() { refreshNames(); }
+void AcidDrumsEditor::timerCallback()
+{
+    refreshNames();
+    if (statusTicks > 0 && --statusTicks == 0) { status = {}; repaint (200, 4, kW - 400, 34); }
+}
+
+void AcidDrumsEditor::saveKitDialog()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Save kit file", proc.kitStartFolder().getChildFile ("acidmachine-kit.json"), "*.json");
+    chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+                          [this] (const juce::FileChooser& fc)
+                          {
+                              auto f = fc.getResult();
+                              if (f == juce::File()) return;
+                              if (f.getFileExtension().isEmpty()) f = f.withFileExtension ("json");
+                              showStatus (proc.saveKit (f));
+                          });
+}
+
+void AcidDrumsEditor::loadKitDialog()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Choose a kit file", proc.kitStartFolder(), "*.json");
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [this] (const juce::FileChooser& fc)
+                          {
+                              const auto f = fc.getResult();
+                              if (! f.existsAsFile()) return;
+                              showStatus (proc.loadKit (f));
+                              refreshNames();
+                          });
+}
 
 void AcidDrumsEditor::chooseFile (int pad)
 {
@@ -93,9 +126,9 @@ void AcidDrumsEditor::paint (juce::Graphics& g)
     g.setColour (juce::Colours::white);
     g.setFont (juce::FontOptions (20.f, juce::Font::bold));
     g.drawText ("ACID DRUMS", kMargin, 8, 200, 28, juce::Justification::centredLeft);
-    g.setColour (juce::Colours::grey);
     g.setFont (juce::FontOptions (12.f));
-    g.drawText ("Drop a sound file on a drum to replace it", 200, 8, kW - 220, 28, juce::Justification::centredRight);
+    g.setColour (status.isNotEmpty() ? kOrange : juce::Colours::grey);
+    g.drawText (status.isNotEmpty() ? status : juce::String ("Drop a sound file on a drum to replace it"), 200, 8, kW - 200 - 2 * 86 - kMargin - 12, 28, juce::Justification::centredRight);
 
     for (int i = 0; i <= AcidDrumsProcessor::N; ++i)
     {
@@ -138,5 +171,7 @@ void AcidDrumsEditor::resized()
         s.load.setBounds (x + 4, kBtnY, 34, 18);
         s.reset.setBounds (x + 40, kBtnY, 34, 18);
     }
+    kitLoad.setBounds (kW - kMargin - 82, 11, 82, 22);
+    kitSave.setBounds (kW - kMargin - 82 * 2 - 4, 11, 82, 22);
     master.setBounds (kMargin + AcidDrumsProcessor::N * kStripW + 4, kKnobsY + kCapH, kStripW - 8, kKnobH);
 }

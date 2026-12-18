@@ -116,6 +116,84 @@ void AcidDrumsProcessor::resetPad (int pad)
     cur[pad].store (builtin[pad]);
 }
 
+// ---- キットのファイル ----
+// { "app":"acidmachine-kit", "v":1, "drums": { "bd": { "file":"kick.wav", "size":26504, "path":"/..../kick.wav" }, ... } }
+// ブラウザ版は file と size だけを使う。プラグインは path も書き足す（読むときは、まず path、なければキットのフォルダの中を探す）。
+juce::File AcidDrumsProcessor::kitStartFolder() const
+{
+    for (int i = 0; i < N; ++i)
+        if (customPath[i].isNotEmpty() && juce::File (customPath[i]).existsAsFile()) return juce::File (customPath[i]).getParentDirectory();
+    return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+}
+
+juce::String AcidDrumsProcessor::saveKit (const juce::File& f)
+{
+    auto* drums = new juce::DynamicObject();
+    int n = 0;
+    for (int i = 0; i < N; ++i)
+    {
+        const juce::File wf (customPath[i]);
+        if (customPath[i].isEmpty() || ! wf.existsAsFile()) continue;
+        auto* o = new juce::DynamicObject();
+        o->setProperty ("file", wf.getFileName());
+        o->setProperty ("size", (juce::int64) wf.getSize());
+        o->setProperty ("path", wf.getFullPathName());
+        drums->setProperty (juce::String (drumsynth::kNames[i]).toLowerCase(), juce::var (o));
+        ++n;
+    }
+    if (n == 0) { delete drums; return "No loaded samples to save"; }
+    auto* root = new juce::DynamicObject();
+    root->setProperty ("app", "acidmachine-kit");
+    root->setProperty ("v", 1);
+    root->setProperty ("drums", juce::var (drums));
+    if (! f.replaceWithText (juce::JSON::toString (juce::var (root), false), false, false, "\n")) return "Could not write " + f.getFileName();
+    return "Kit saved: " + juce::String (n) + " sample" + (n == 1 ? "" : "s");
+}
+
+juce::String AcidDrumsProcessor::loadKit (const juce::File& f)
+{
+    const auto v = juce::JSON::parse (f);
+    auto* drums = v["drums"].getDynamicObject();
+    if (! v.isObject() || v["app"].toString() != "acidmachine-kit" || drums == nullptr) return "Not a kit file";
+
+    struct Found { int pad; juce::File file; };
+    std::vector<Found> found;
+    juce::StringArray missing;
+    const auto folder = f.getParentDirectory();
+    for (int i = 0; i < N; ++i)
+    {
+        const juce::String key = juce::String (drumsynth::kNames[i]).toLowerCase();
+        if (! drums->hasProperty (key)) continue;
+        const auto info = drums->getProperty (key);
+        const juce::String name = info["file"].toString();
+        const juce::int64 size = (juce::int64) info["size"];
+        juce::File hit;
+        const juce::String path = info["path"].toString();
+        if (path.isNotEmpty())   // 1. 保存したときの場所に、同じ名前・同じ大きさのファイルがあればそれ
+        {
+            const juce::File pf (path);
+            if (pf.existsAsFile() && pf.getFileName() == name && pf.getSize() == size) hit = pf;
+        }
+        if (hit == juce::File() && name.isNotEmpty())   // 2. キットのファイルがあるフォルダ（と、その中のフォルダ）から探す
+        {
+            int visited = 0;
+            for (const auto& e : juce::RangedDirectoryIterator (folder, true, "*", juce::File::findFiles))
+            {
+                if (++visited > 20000) break;
+                if (e.getFileSize() == size && e.getFile().getFileName() == name) { hit = e.getFile(); break; }
+            }
+        }
+        if (hit != juce::File()) found.push_back ({ i, hit }); else missing.add (drumsynth::kNames[i]);
+    }
+    for (int i = 0; i < N; ++i) resetPad (i);   // キットにないドラムは、元の音に戻す
+    int ok = 0;
+    for (auto& fd : found)
+        if (loadSampleFile (fd.pad, fd.file)) ++ok; else missing.add (drumsynth::kNames[fd.pad]);
+    auto msg = "Kit loaded: " + juce::String (ok) + " sample" + (ok == 1 ? "" : "s");
+    if (missing.size() > 0) msg += " (not found, using built-in: " + missing.joinIntoString (", ") + ")";
+    return msg;
+}
+
 void AcidDrumsProcessor::trigger (int pad, int vel)
 {
     const Sample* s = cur[pad].load();

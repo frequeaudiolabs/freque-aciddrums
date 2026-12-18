@@ -51,6 +51,12 @@ public:
     juce::String padLabel (int pad) const { return isCustom (pad) ? customName[pad] : juce::String ("built-in"); }
     void audition (int pad) { aud[pad].store (true); }
 
+    // キットのファイル（ACID MACHINE のブラウザ版と同じ形式の .json）
+    // 返り値は、画面に出すメッセージ
+    juce::String saveKit (const juce::File& jsonFile);
+    juce::String loadKit (const juce::File& jsonFile);
+    juce::File kitStartFolder() const;
+
     static int noteForPad (int pad);
     juce::AudioProcessorValueTreeState apvts;
 

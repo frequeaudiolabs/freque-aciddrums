@@ -26,10 +26,15 @@ private:
     void timerCallback() override;
     void refreshNames();
     void chooseFile (int pad);
+    void saveKitDialog();
+    void loadKitDialog();
+    void showStatus (const juce::String& t) { status = t; statusTicks = 10; repaint(); }
     void styleKnob (juce::Slider&, const juce::String& suffix, int decimals);
 
     AcidDrumsProcessor& proc;
     std::array<Strip, AcidDrumsProcessor::N> strips;
+    juce::TextButton kitSave { "Save Kit" }, kitLoad { "Load Kit" };
+    juce::String status; int statusTicks = 0;
     juce::Slider master;
     std::unique_ptr<Att> masterAtt;
     std::unique_ptr<juce::FileChooser> chooser;
